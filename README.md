@@ -43,8 +43,4 @@ Notes & Design
 Security
 - Do not commit secrets. Use environment variables or a secret store.
 
-Support
-- If you'd like, I can also:
-  - Add Git repo + initial commit
-  - Add Azure Automation Runbook wrapper
-  - Convert to MS Graph PowerShell SDK usage
+
