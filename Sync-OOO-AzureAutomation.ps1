@@ -8,7 +8,8 @@ Uses Managed Identity for authentication (no credentials needed).
 param(
     [string]$SharedMailbox = "company@ciridian.com",
     [string]$FallbackMailbox = "info@ciridian.com",
-    [int]$DaysAhead = 30
+    [int]$DaysAhead = 30,
+    [string]$LocalTimeZone = "Central Standard Time"
 )
 
 Write-Output "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Starting OOO Sync..."
@@ -153,9 +154,9 @@ function Create-Event {
 function Update-Event {
     param($Token, $SharedTarget, $EventId, $BodyObj)
     if ($SharedTarget.Type -eq 'User') {
-        Invoke-GraphRest -Method Patch -Uri "https://graph.microsoft.com/v1.0/users/$($SharedTarget.Id)/calendar/events/$EventId" -Token $Token -Body $BodyObj
+        Invoke-GraphRest -Method Patch -Uri "https://graph.microsoft.com/v1.0/users/$($SharedTarget.Id)/calendar/events/$EventId" -Token $Token -Body $BodyObj | Out-Null
     } else {
-        Invoke-GraphRest -Method Patch -Uri "https://graph.microsoft.com/v1.0/groups/$($SharedTarget.Id)/calendar/events/$EventId" -Token $Token -Body $BodyObj
+        Invoke-GraphRest -Method Patch -Uri "https://graph.microsoft.com/v1.0/groups/$($SharedTarget.Id)/calendar/events/$EventId" -Token $Token -Body $BodyObj | Out-Null
     }
 }
 
@@ -213,7 +214,9 @@ try {
     Write-Output "Found $($Users.Count) users"
 
     # Skip accounts with no active mailbox (external/guest/inactive)
+    # Also skip the target shared mailbox to avoid feedback loop
     $SkipPatterns = @('#EXT#', 'chris.mcgehee', 'john.smith')
+    $SkipExact = @($SharedMailbox.ToLower())
 
     $SourceEvents = @()
     foreach ($u in $Users) {
@@ -226,15 +229,35 @@ try {
             Write-Host "Skipping inactive/external account: $upn"
             continue
         }
+        if ($SkipExact -contains $upn.ToLower()) {
+            Write-Host "Skipping target mailbox: $upn"
+            continue
+        }
         try {
             $events = Get-UserEventsInRangeRest -Token $Token -UserId $u.id -Start $Start -End $End
             foreach ($e in $events) {
                 if ($e.showAs -eq 'oof') {
+                    $isAllDay = [bool]$e.isAllDay
+                    if ($isAllDay) {
+                        # All-day events: use local timezone (calendarView normalizes to UTC)
+                        $evtStart = $e.start.dateTime
+                        $evtEnd   = $e.end.dateTime
+                        $evtTZ    = $LocalTimeZone
+                    } else {
+                        # Timed events: convert to UTC
+                        $evtStart = (Get-Date $e.start.dateTime).ToUniversalTime().ToString('o')
+                        $evtEnd   = (Get-Date $e.end.dateTime).ToUniversalTime().ToString('o')
+                        $evtTZ    = 'UTC'
+                    }
+                    Write-Output "  OOF: $($e.subject) | isAllDay=$($e.isAllDay) | raw start=$($e.start.dateTime) tz=$($e.start.timeZone) | raw end=$($e.end.dateTime) tz=$($e.end.timeZone)"
+                    Write-Output "  Mapped: start=$evtStart end=$evtEnd tz=$evtTZ isAllDay=$isAllDay"
                     $SourceEvents += [PSCustomObject]@{
                         SourceId = $e.id
                         Subject  = "$($u.displayName) - $($e.subject)"
-                        Start    = (Get-Date $e.start.dateTime).ToUniversalTime().ToString('o')
-                        End      = (Get-Date $e.end.dateTime).ToUniversalTime().ToString('o')
+                        Start    = $evtStart
+                        End      = $evtEnd
+                        TimeZone = $evtTZ
+                        IsAllDay = $isAllDay
                         UserUPN  = $upn
                     }
                 }
@@ -267,11 +290,12 @@ try {
             Write-Output "Creating new event: $($src.Subject)"
             try {
                 $new = @{
-                    subject = $src.Subject
-                    start   = @{ dateTime = $src.Start; timeZone = 'UTC' }
-                    end     = @{ dateTime = $src.End; timeZone = 'UTC' }
-                    showAs  = 'oof'
-                    body    = @{ contentType = 'HTML'; content = "Copied from $($src.UserUPN) | SourceId=$($src.SourceId)" }
+                    subject   = $src.Subject
+                    start     = @{ dateTime = $src.Start; timeZone = $src.TimeZone }
+                    end       = @{ dateTime = $src.End; timeZone = $src.TimeZone }
+                    isAllDay  = $src.IsAllDay
+                    showAs    = 'oof'
+                    body      = @{ contentType = 'HTML'; content = "Copied from $($src.UserUPN) | SourceId=$($src.SourceId)" }
                 }
                 Create-Event -Token $Token -SharedTarget $SharedTarget -BodyObj $new
                 Write-Output "✓ Created event"
@@ -279,14 +303,17 @@ try {
                 Write-Warning "Failed to create event: $_"
             }
         } else {
-            $sStart = (Get-Date $exists.start.dateTime).ToUniversalTime().ToString('o')
-            $sEnd = (Get-Date $exists.end.dateTime).ToUniversalTime().ToString('o')
-            if ($sStart -ne $src.Start -or $sEnd -ne $src.End) {
+            $sStart = $exists.start.dateTime
+            $sEnd = $exists.end.dateTime
+            $sAllDay = [bool]$exists.isAllDay
+            $sTZ = $exists.start.timeZone
+            if ($sStart -ne $src.Start -or $sEnd -ne $src.End -or $sAllDay -ne $src.IsAllDay -or $sTZ -ne $src.TimeZone) {
                 Write-Output "Updating event: $($src.Subject)"
                 try {
                     $upd = @{ 
-                        start = @{ dateTime = $src.Start; timeZone = 'UTC' }
-                        end = @{ dateTime = $src.End; timeZone = 'UTC' }
+                        start    = @{ dateTime = $src.Start; timeZone = $src.TimeZone }
+                        end      = @{ dateTime = $src.End; timeZone = $src.TimeZone }
+                        isAllDay = $src.IsAllDay
                     }
                     Update-Event -Token $Token -SharedTarget $SharedTarget -EventId $exists.id -BodyObj $upd
                     Write-Output "✓ Updated event"
