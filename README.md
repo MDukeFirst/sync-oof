@@ -13,6 +13,31 @@ Configuration
   - `TENANT_ID`, `CLIENT_ID`, `CLIENT_SECRET`, `SHARED_MAILBOX`
 - You can copy `.env.template` to `.env` (do not commit secrets) and export before running, or use a secret store like Azure Key Vault.
 
+ Microsoft.Graph SDK (recommended)
+ - Install the SDK (PowerShell Core / pwsh recommended):
+
+ ```powershell
+ Install-Module Microsoft.Graph -Scope CurrentUser -Force
+ ```
+
+ - Example app-only connect using environment variables:
+
+ ```powershell
+ pwsh ./Sync-OOO.ps1 -TenantId $env:TENANT_ID -ClientId $env:CLIENT_ID -ClientSecret $env:CLIENT_SECRET -SharedMailbox 'OOO-Calendar@yourdomain.com'
+ ```
+
+ The script will call `Connect-MgGraph` under the hood and requires application permissions `Calendars.Read` and `Calendars.ReadWrite` with admin consent.
+If you plan to target a Microsoft 365 Group calendar (for example `company@...` shown in your admin screenshot), also add `Group.Read.All` or `Group.ReadWrite.All` (application permission) to the app and grant admin consent. The script auto-detects whether the `SHARED_MAILBOX` address is a user/shared mailbox or a group and will use the appropriate calendar endpoints.
+
+Dry-run
+ - The script supports a dry-run mode to preview actions without changing calendars:
+
+```powershell
+pwsh ./Sync-OOO.ps1 -DryRun -DaysAhead 1
+```
+
+This will print create/update/delete actions the script would perform.
+
 Run locally
 - Using PowerShell Core on macOS/Linux or Windows PowerShell on Windows:
 
